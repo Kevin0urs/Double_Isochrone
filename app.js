@@ -442,10 +442,10 @@
     state.abortControllers[controllerKey] = new AbortController();
     const signal = state.abortControllers[controllerKey].signal;
 
-    // Service d'autocomplétion OpenRouteService / Pelias
+    // Service d'autocomplétion OpenRouteService / Pelias (domaine api.heigit.org)
     // On privilégie la France via focus.point au centre de la France (46.5, 2.5),
     // sans bloquer les autres pays si recherchés.
-    const url = `https://api.openrouteservice.org/geocode/autocomplete?api_key=${encodeURIComponent(state.apiKey)}&text=${encodeURIComponent(query)}&size=5&focus.point.lat=46.5&focus.point.lon=2.5`;
+    const url = `https://api.heigit.org/pelias/v1/autocomplete?api_key=${encodeURIComponent(state.apiKey)}&text=${encodeURIComponent(query)}&size=5&focus.point.lat=46.5&focus.point.lon=2.5`;
 
     try {
       const response = await fetch(url, { signal });
@@ -508,7 +508,7 @@
     if (!state.isConfigured) return;
 
     try {
-      const url = `https://api.openrouteservice.org/geocode/reverse?api_key=${encodeURIComponent(state.apiKey)}&point.lat=${lat}&point.lon=${lon}&size=1`;
+      const url = `https://api.heigit.org/pelias/v1/reverse?api_key=${encodeURIComponent(state.apiKey)}&point.lat=${lat}&point.lon=${lon}&size=1`;
       const response = await fetch(url);
       if (response.ok) {
         const data = await response.json();
@@ -603,7 +603,7 @@
     const pt = state.points[pointType];
     const durationSeconds = pt.duration * 60; // Conversion minutes en secondes
 
-    const url = `https://api.openrouteservice.org/v2/isochrones/${encodeURIComponent(pt.mode)}`;
+    const url = `https://api.heigit.org/openrouteservice/v2/isochrones/${encodeURIComponent(pt.mode)}`;
 
     const bodyPayload = {
       locations: [[pt.lon, pt.lat]], // Ordre impératif ORS : [longitude, latitude]
