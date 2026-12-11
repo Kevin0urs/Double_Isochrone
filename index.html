@@ -348,6 +348,37 @@
             </div>
           </dl>
         </article>
+
+        <!-- Communes dans la zone commune -->
+        <article id="communes-card" class="result-card result-card-communes">
+          <div class="communes-header">
+            <h3 class="result-title">Communes dans la zone commune</h3>
+            <p id="communes-count" class="communes-count" aria-live="polite">—</p>
+          </div>
+
+          <div class="communes-export-actions">
+            <button type="button" id="btn-export-csv" class="btn btn-outline btn-export-csv" disabled title="Exporter la liste des communes au format CSV">
+              <span class="btn-icon" aria-hidden="true">📄</span>
+              <span class="btn-text">Exporter CSV</span>
+            </button>
+            <button type="button" id="btn-export-xlsx" class="btn btn-outline btn-export-xlsx" disabled title="Exporter la liste des communes au format Excel (.xlsx)">
+              <span class="btn-icon" aria-hidden="true">📊</span>
+              <span class="btn-text">Exporter Excel</span>
+            </button>
+          </div>
+
+          <div id="communes-table-wrapper" class="communes-table-wrapper is-hidden">
+            <table id="communes-table" class="communes-table">
+              <thead>
+                <tr>
+                  <th scope="col">Commune</th>
+                  <th scope="col">Code postal</th>
+                </tr>
+              </thead>
+              <tbody id="communes-tbody"></tbody>
+            </table>
+          </div>
+        </article>
       </section>
 
     </aside>
@@ -418,8 +449,10 @@
       <p class="footer-attributions">
         Données cartographiques : &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">Contributeurs d'OpenStreetMap</a> |
         Calculs d'itinéraires et isochrones : <a href="https://openrouteservice.org" target="_blank" rel="noopener noreferrer">OpenRouteService</a> |
+        Communes (France) : <a href="https://geo.api.gouv.fr/decoupage-administratif/communes" target="_blank" rel="noopener noreferrer">API Géo (Etalab)</a> |
         Moteur cartographique : <a href="https://leafletjs.com" target="_blank" rel="noopener noreferrer">Leaflet 1.9.4</a> |
-        Analyse spatiale : <a href="https://turfjs.org" target="_blank" rel="noopener noreferrer">Turf.js 6.5.0</a>
+        Analyse spatiale : <a href="https://turfjs.org" target="_blank" rel="noopener noreferrer">Turf.js 6.5.0</a> |
+        Export Excel : <a href="https://sheetjs.com" target="_blank" rel="noopener noreferrer">SheetJS 0.18.5</a>
       </p>
     </div>
   </footer>
@@ -433,6 +466,11 @@
   <script
     src="https://cdn.jsdelivr.net/npm/@turf/turf@6.5.0/turf.min.js"
     integrity="sha256-0A8+j/io+cED2tYcL9S7WBQ+FASq398J4pttsaLeCj8="
+    crossorigin=""
+  ></script>
+  <script
+    src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"
+    integrity="sha256-yVBhl8r4CaB1tt7h2g02+xnacVj/6KiOewyWxdhiPJk="
     crossorigin=""
   ></script>
 

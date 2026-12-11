@@ -49,6 +49,10 @@
       intersection: 0
     },
 
+    // Communes identifiées dans l'intersection
+    communes: [],
+    communesCache: {},
+
     // Couches et marqueurs Leaflet
     map: null,
     markers: {
@@ -77,7 +81,8 @@
     abortControllers: {
       searchA: null,
       searchB: null,
-      calculate: null
+      calculate: null,
+      communes: null
     },
 
     // Position initiale par défaut (Sud-Ouest de la France / Nouvelle-Aquitaine)
@@ -152,6 +157,14 @@
     dom.resAreaCommon = document.getElementById('res-area-common');
     dom.resShareA = document.getElementById('res-share-a');
     dom.resShareB = document.getElementById('res-share-b');
+
+    // Communes dans l'intersection
+    dom.communesCard = document.getElementById('communes-card');
+    dom.communesCount = document.getElementById('communes-count');
+    dom.communesTableWrapper = document.getElementById('communes-table-wrapper');
+    dom.communesTbody = document.getElementById('communes-tbody');
+    dom.btnExportCsv = document.getElementById('btn-export-csv');
+    dom.btnExportXlsx = document.getElementById('btn-export-xlsx');
 
     // Bascules de couches
     dom.toggleLayerA = document.getElementById('toggle-layer-a');
@@ -526,6 +539,19 @@
   // ------------------------------------------------------------------
   // 7. INVALIDATION DES RÉSULTATS LORS D'UN CHANGEMENT DE PARAMÈTRE
   // ------------------------------------------------------------------
+  function clearCommunesResults() {
+    if (state.abortControllers.communes) {
+      state.abortControllers.communes.abort();
+      state.abortControllers.communes = null;
+    }
+    state.communes = [];
+    if (dom.communesTbody) dom.communesTbody.innerHTML = '';
+    if (dom.communesCount) dom.communesCount.textContent = '—';
+    if (dom.communesTableWrapper) dom.communesTableWrapper.classList.add('is-hidden');
+    if (dom.btnExportCsv) dom.btnExportCsv.disabled = true;
+    if (dom.btnExportXlsx) dom.btnExportXlsx.disabled = true;
+  }
+
   function invalidateResults() {
     if (!state.resultsCalculated) return;
 
@@ -533,6 +559,7 @@
 
     // Suppression des couches d'isochrones et d'intersection
     clearIsochroneLayers();
+    clearCommunesResults();
 
     // Désactivation des exports et du recentrage
     dom.btnRecenter.disabled = true;
@@ -919,9 +946,12 @@
       dom.btnExportCommon.disabled = !intersectionGeoJson;
 
       if (!intersectionGeoJson) {
+        clearCommunesResults();
+        dom.communesCount.textContent = 'Aucune zone commune à analyser.';
         showStatus('Les deux zones de déplacement ne se recoupent pas avec les paramètres sélectionnés.', 'warning');
       } else {
         showStatus('Calcul terminé avec succès. Les deux isochrones et leur intersection sont affichés.', 'success');
+        loadAndDisplayCommunes(intersectionGeoJson);
       }
 
     } catch (err) {
@@ -1084,6 +1114,276 @@
   }
 
   // ------------------------------------------------------------------
+  // 15b. COMMUNES DANS L'INTERSECTION & EXPORTS CSV / EXCEL
+  // ------------------------------------------------------------------
+  function isPointInPolygons(pointGeoJson, polygons) {
+    if (!pointGeoJson || !polygons || polygons.length === 0) return false;
+    return polygons.some(poly => {
+      try {
+        return turf.booleanPointInPolygon(pointGeoJson, poly);
+      } catch (e) {
+        return false;
+      }
+    });
+  }
+
+  function buildIntersectionSamplePoints(intersectionGeoJson, polygons) {
+    const samples = [];
+
+    // 1. Un point garanti à l'intérieur de chaque polygone élémentaire
+    polygons.forEach(poly => {
+      try {
+        const pt = turf.pointOnFeature(poly);
+        if (pt && pt.geometry && pt.geometry.coordinates) {
+          samples.push(pt.geometry.coordinates);
+        }
+      } catch (e) {
+        // Ignorer si géométrie dégénérée
+      }
+    });
+
+    // 2. Grille régulière 4x4 sur la boîte englobante pour couvrir plusieurs départements
+    try {
+      const bbox = turf.bbox(intersectionGeoJson); // [minLon, minLat, maxLon, maxLat]
+      const steps = 4;
+      for (let i = 0; i <= steps; i++) {
+        for (let j = 0; j <= steps; j++) {
+          const lon = bbox[0] + (bbox[2] - bbox[0]) * (i / steps);
+          const lat = bbox[1] + (bbox[3] - bbox[1]) * (j / steps);
+          const pt = turf.point([lon, lat]);
+          if (isPointInPolygons(pt, polygons)) {
+            samples.push([lon, lat]);
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('Impossible de générer la grille d’échantillonnage :', e);
+    }
+
+    // Dédupliquer approximativement les points trop proches
+    const unique = [];
+    const seen = new Set();
+    samples.forEach(coords => {
+      const key = `${coords[0].toFixed(3)},${coords[1].toFixed(3)}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        unique.push(coords);
+      }
+    });
+
+    return unique;
+  }
+
+  async function fetchDepartmentCodesForSamples(sampleCoords, signal) {
+    const deptCodes = new Set();
+
+    const requests = sampleCoords.map(async ([lon, lat]) => {
+      const url = `https://geo.api.gouv.fr/communes?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&fields=codeDepartement&format=json`;
+      try {
+        const resp = await fetch(url, { signal });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (Array.isArray(data)) {
+          data.forEach(c => {
+            if (c && c.codeDepartement) {
+              deptCodes.add(c.codeDepartement);
+            }
+          });
+        }
+      } catch (err) {
+        if (err.name === 'AbortError') throw err;
+      }
+    });
+
+    await Promise.all(requests);
+    return Array.from(deptCodes);
+  }
+
+  async function fetchCommunesByDepartment(deptCode, signal) {
+    if (state.communesCache[deptCode]) {
+      return state.communesCache[deptCode];
+    }
+
+    const url = `https://geo.api.gouv.fr/communes?codeDepartement=${encodeURIComponent(deptCode)}&fields=nom,codesPostaux,centre,code&format=json`;
+    const resp = await fetch(url, { signal });
+    if (!resp.ok) {
+      throw new Error(`Erreur API Géo (HTTP ${resp.status}) pour le département ${deptCode}.`);
+    }
+
+    const data = await resp.json();
+    if (!Array.isArray(data)) {
+      return [];
+    }
+
+    state.communesCache[deptCode] = data;
+    return data;
+  }
+
+  async function loadAndDisplayCommunes(intersectionGeoJson) {
+    clearCommunesResults();
+    if (!intersectionGeoJson) return;
+
+    state.abortControllers.communes = new AbortController();
+    const signal = state.abortControllers.communes.signal;
+
+    dom.communesCount.textContent = 'Recherche des communes dans la zone commune…';
+
+    try {
+      const polygons = extractPolygons(intersectionGeoJson);
+      if (polygons.length === 0) {
+        dom.communesCount.textContent = 'Aucune géométrie exploitable pour lister les communes.';
+        return;
+      }
+
+      const samples = buildIntersectionSamplePoints(intersectionGeoJson, polygons);
+      if (samples.length === 0) {
+        dom.communesCount.textContent = 'Aucune commune identifiée.';
+        return;
+      }
+
+      const deptCodes = await fetchDepartmentCodesForSamples(samples, signal);
+      if (deptCodes.length === 0) {
+        dom.communesCount.textContent = 'Aucune commune française trouvée dans cette zone (données API Géo limitées à la France).';
+        return;
+      }
+
+      const deptResults = await Promise.all(
+        deptCodes.map(dept => fetchCommunesByDepartment(dept, signal))
+      );
+
+      const matchedMap = new Map();
+      deptResults.flat().forEach(commune => {
+        if (!commune || !commune.centre || !commune.centre.coordinates) return;
+        const pt = turf.point(commune.centre.coordinates);
+        if (isPointInPolygons(pt, polygons)) {
+          const uniqueKey = commune.code || `${commune.nom}-${(commune.codesPostaux || []).join(',')}`;
+          if (!matchedMap.has(uniqueKey)) {
+            const postalText = Array.isArray(commune.codesPostaux) && commune.codesPostaux.length > 0
+              ? commune.codesPostaux.join(', ')
+              : 'Non renseigné';
+            matchedMap.set(uniqueKey, {
+              nom: commune.nom || 'Commune inconnue',
+              codePostal: postalText
+            });
+          }
+        }
+      });
+
+      const sortedCommunes = Array.from(matchedMap.values()).sort((a, b) =>
+        a.nom.localeCompare(b.nom, 'fr', { sensitivity: 'base' })
+      );
+
+      state.communes = sortedCommunes;
+      renderCommunesTable(sortedCommunes);
+
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      console.error('Erreur lors de la récupération des communes :', err);
+      dom.communesCount.textContent = 'Impossible de récupérer la liste des communes (service API Géo indisponible).';
+    }
+  }
+
+  function renderCommunesTable(communes) {
+    dom.communesTbody.innerHTML = '';
+
+    if (!communes || communes.length === 0) {
+      dom.communesCount.textContent = 'Aucune commune recensée dans l’intersection.';
+      dom.communesTableWrapper.classList.add('is-hidden');
+      dom.btnExportCsv.disabled = true;
+      dom.btnExportXlsx.disabled = true;
+      return;
+    }
+
+    const countLabel = communes.length === 1
+      ? '1 commune identifiée dans la zone commune'
+      : `${communes.length} communes identifiées dans la zone commune`;
+    dom.communesCount.textContent = countLabel;
+
+    const fragment = document.createDocumentFragment();
+    communes.forEach(c => {
+      const tr = document.createElement('tr');
+
+      const tdNom = document.createElement('td');
+      tdNom.textContent = c.nom;
+
+      const tdCp = document.createElement('td');
+      tdCp.textContent = c.codePostal;
+
+      tr.appendChild(tdNom);
+      tr.appendChild(tdCp);
+      fragment.appendChild(tr);
+    });
+
+    dom.communesTbody.appendChild(fragment);
+    dom.communesTableWrapper.classList.remove('is-hidden');
+    dom.btnExportCsv.disabled = false;
+    dom.btnExportXlsx.disabled = false;
+  }
+
+  function escapeCsvCell(value) {
+    const str = String(value ?? '');
+    if (str.includes(';') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  }
+
+  function exportCommunesCSV() {
+    if (!state.communes || state.communes.length === 0) {
+      showStatus('Aucune commune à exporter en CSV.', 'warning');
+      return;
+    }
+
+    const lines = ['Commune;Code postal'];
+    state.communes.forEach(c => {
+      lines.push(`${escapeCsvCell(c.nom)};${escapeCsvCell(c.codePostal)}`);
+    });
+
+    // BOM UTF-8 (\uFEFF) pour une ouverture directe sans problème d'accents dans Excel
+    const csvContent = '\uFEFF' + lines.join('\r\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const downloadUrl = URL.createObjectURL(blob);
+
+    const a = document.createElement('a');
+    a.href = downloadUrl;
+    a.download = 'communes-intersection.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => {
+      URL.revokeObjectURL(downloadUrl);
+    }, 1000);
+
+    showStatus('Export CSV réussi : communes-intersection.csv', 'success');
+  }
+
+  function exportCommunesExcel() {
+    if (!state.communes || state.communes.length === 0) {
+      showStatus('Aucune commune à exporter en Excel.', 'warning');
+      return;
+    }
+
+    if (typeof window.XLSX === 'undefined') {
+      showStatus('La bibliothèque d’export Excel (SheetJS) n’est pas chargée. Vérifiez votre connexion ou utilisez l’export CSV.', 'error');
+      return;
+    }
+
+    const rows = state.communes.map(c => ({
+      'Commune': c.nom,
+      'Code postal': c.codePostal
+    }));
+
+    const worksheet = window.XLSX.utils.json_to_sheet(rows);
+    worksheet['!cols'] = [{ wch: 36 }, { wch: 18 }];
+
+    const workbook = window.XLSX.utils.book_new();
+    window.XLSX.utils.book_append_sheet(workbook, worksheet, 'Communes');
+
+    window.XLSX.writeFile(workbook, 'communes-intersection.xlsx');
+    showStatus('Export Excel réussi : communes-intersection.xlsx', 'success');
+  }
+
+  // ------------------------------------------------------------------
   // 16. RÉINITIALISATION COMPLÈTE DE L'APPLICATION
   // ------------------------------------------------------------------
   function resetApplication() {
@@ -1102,8 +1402,9 @@
       state.markers.B = null;
     }
 
-    // Supprimer les couches d'isochrones
+    // Supprimer les couches d'isochrones et les communes
     clearIsochroneLayers();
+    clearCommunesResults();
 
     // Réinitialiser les états de points
     state.points.A = { lat: null, lon: null, label: '', mode: 'driving-car', duration: 30 };
@@ -1312,6 +1613,8 @@
     dom.btnExportA.addEventListener('click', () => exportGeoJSON('A'));
     dom.btnExportB.addEventListener('click', () => exportGeoJSON('B'));
     dom.btnExportCommon.addEventListener('click', () => exportGeoJSON('common'));
+    dom.btnExportCsv.addEventListener('click', exportCommunesCSV);
+    dom.btnExportXlsx.addEventListener('click', exportCommunesExcel);
     dom.btnReset.addEventListener('click', resetApplication);
 
     // Bascules d'affichage des couches
