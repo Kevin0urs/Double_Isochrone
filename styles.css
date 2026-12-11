@@ -751,8 +751,8 @@ select:focus-visible {
 }
 
 .communes-table-wrapper {
-  max-height: 260px;
-  overflow-y: auto;
+  max-height: 280px;
+  overflow: auto;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
   background-color: #ffffff;
@@ -761,7 +761,7 @@ select:focus-visible {
 .communes-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   text-align: left;
 }
 
@@ -771,13 +771,16 @@ select:focus-visible {
   background-color: #f1f5f9;
   color: var(--text-main);
   font-weight: 700;
-  padding: 0.5rem 0.65rem;
+  padding: 0.5rem 0.55rem;
   border-bottom: 1px solid var(--border-color);
   z-index: 1;
+  font-size: 0.76rem;
+  line-height: 1.25;
+  min-width: 85px;
 }
 
 .communes-table tbody td {
-  padding: 0.45rem 0.65rem;
+  padding: 0.45rem 0.55rem;
   border-bottom: 1px solid #f1f5f9;
   color: var(--text-main);
 }
@@ -790,12 +793,21 @@ select:focus-visible {
   border-bottom: none;
 }
 
-.communes-table td:last-child,
-.communes-table th:last-child {
+.communes-table td:nth-child(2),
+.communes-table td:nth-child(3),
+.communes-table td:nth-child(4) {
   text-align: right;
   font-family: monospace;
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   white-space: nowrap;
+}
+
+.communes-table th:nth-child(3) {
+  border-bottom: 2px solid var(--color-a-primary);
+}
+
+.communes-table th:nth-child(4) {
+  border-bottom: 2px solid var(--color-b-primary);
 }
 
 @media (max-width: 480px) {

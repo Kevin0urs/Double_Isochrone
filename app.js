@@ -163,6 +163,8 @@
     dom.communesCount = document.getElementById('communes-count');
     dom.communesTableWrapper = document.getElementById('communes-table-wrapper');
     dom.communesTbody = document.getElementById('communes-tbody');
+    dom.thDurationA = document.getElementById('th-duration-a');
+    dom.thDurationB = document.getElementById('th-duration-b');
     dom.btnExportCsv = document.getElementById('btn-export-csv');
     dom.btnExportXlsx = document.getElementById('btn-export-xlsx');
 
@@ -1263,7 +1265,10 @@
               : 'Non renseigné';
             matchedMap.set(uniqueKey, {
               nom: commune.nom || 'Commune inconnue',
-              codePostal: postalText
+              codePostal: postalText,
+              coordinates: commune.centre.coordinates, // [lon, lat]
+              durationAMin: null,
+              durationBMin: null
             });
           }
         }
@@ -1272,6 +1277,21 @@
       const sortedCommunes = Array.from(matchedMap.values()).sort((a, b) =>
         a.nom.localeCompare(b.nom, 'fr', { sensitivity: 'base' })
       );
+
+      if (sortedCommunes.length > 0 && state.isConfigured) {
+        dom.communesCount.textContent = `${sortedCommunes.length} commune(s) identifiée(s) — Estimation des durées en cours…`;
+        const [durationsA, durationsB] = await Promise.all([
+          fetchMatrixDurations('A', sortedCommunes, signal),
+          fetchMatrixDurations('B', sortedCommunes, signal)
+        ]);
+
+        sortedCommunes.forEach((c, idx) => {
+          const secA = durationsA[idx];
+          const secB = durationsB[idx];
+          c.durationAMin = (secA !== null && secA !== undefined && isFinite(secA)) ? Math.round(secA / 60) : null;
+          c.durationBMin = (secB !== null && secB !== undefined && isFinite(secB)) ? Math.round(secB / 60) : null;
+        });
+      }
 
       state.communes = sortedCommunes;
       renderCommunesTable(sortedCommunes);
@@ -1283,8 +1303,72 @@
     }
   }
 
+  function getDurationColumnTitle(pointType) {
+    const pt = state.points[pointType];
+    const addr = (pt && pt.label) ? pt.label : `Point ${pointType}`;
+    return `Durée depuis ${pointType} (${addr}) (min)`;
+  }
+
+  async function fetchMatrixDurations(pointType, communes, signal) {
+    const pt = state.points[pointType];
+    const results = new Array(communes.length).fill(null);
+
+    if (!pt || pt.lat === null || pt.lon === null || !state.apiKey) {
+      return results;
+    }
+
+    const url = `https://api.heigit.org/openrouteservice/v2/matrix/${encodeURIComponent(pt.mode)}`;
+    const chunkSize = 200; // Lots raisonnables pour respecter les limites de l'API Matrix
+
+    for (let start = 0; start < communes.length; start += chunkSize) {
+      const chunk = communes.slice(start, start + chunkSize);
+      const locations = [[pt.lon, pt.lat], ...chunk.map(c => c.coordinates)];
+      const destinations = chunk.map((_, idx) => idx + 1);
+
+      try {
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': state.apiKey,
+            'Accept': 'application/json'
+          },
+          body: JSON.stringify({
+            locations,
+            sources: [0],
+            destinations,
+            metrics: ['duration']
+          }),
+          signal
+        });
+
+        if (!resp.ok) {
+          console.warn(`Erreur Matrix ${pointType} (HTTP ${resp.status}) pour le lot ${start}`);
+          continue;
+        }
+
+        const data = await resp.json();
+        if (data && Array.isArray(data.durations) && Array.isArray(data.durations[0])) {
+          data.durations[0].forEach((val, idx) => {
+            if (typeof val === 'number' && isFinite(val)) {
+              results[start + idx] = val;
+            }
+          });
+        }
+      } catch (err) {
+        if (err.name === 'AbortError') throw err;
+        console.warn(`Erreur réseau Matrix ${pointType} :`, err);
+      }
+    }
+
+    return results;
+  }
+
   function renderCommunesTable(communes) {
     dom.communesTbody.innerHTML = '';
+
+    if (dom.thDurationA) dom.thDurationA.textContent = getDurationColumnTitle('A');
+    if (dom.thDurationB) dom.thDurationB.textContent = getDurationColumnTitle('B');
 
     if (!communes || communes.length === 0) {
       dom.communesCount.textContent = 'Aucune commune recensée dans l’intersection.';
@@ -1309,8 +1393,16 @@
       const tdCp = document.createElement('td');
       tdCp.textContent = c.codePostal;
 
+      const tdDurA = document.createElement('td');
+      tdDurA.textContent = c.durationAMin !== null ? `${c.durationAMin} min` : '—';
+
+      const tdDurB = document.createElement('td');
+      tdDurB.textContent = c.durationBMin !== null ? `${c.durationBMin} min` : '—';
+
       tr.appendChild(tdNom);
       tr.appendChild(tdCp);
+      tr.appendChild(tdDurA);
+      tr.appendChild(tdDurB);
       fragment.appendChild(tr);
     });
 
@@ -1334,9 +1426,14 @@
       return;
     }
 
-    const lines = ['Commune;Code postal'];
+    const colTitleA = getDurationColumnTitle('A');
+    const colTitleB = getDurationColumnTitle('B');
+
+    const lines = [`Commune;Code postal;${escapeCsvCell(colTitleA)};${escapeCsvCell(colTitleB)}`];
     state.communes.forEach(c => {
-      lines.push(`${escapeCsvCell(c.nom)};${escapeCsvCell(c.codePostal)}`);
+      const durA = c.durationAMin !== null ? c.durationAMin : 'Non disponible';
+      const durB = c.durationBMin !== null ? c.durationBMin : 'Non disponible';
+      lines.push(`${escapeCsvCell(c.nom)};${escapeCsvCell(c.codePostal)};${durA};${durB}`);
     });
 
     // BOM UTF-8 (\uFEFF) pour une ouverture directe sans problème d'accents dans Excel
@@ -1368,13 +1465,23 @@
       return;
     }
 
+    const colTitleA = getDurationColumnTitle('A');
+    const colTitleB = getDurationColumnTitle('B');
+
     const rows = state.communes.map(c => ({
       'Commune': c.nom,
-      'Code postal': c.codePostal
+      'Code postal': c.codePostal,
+      [colTitleA]: c.durationAMin !== null ? c.durationAMin : 'Non disponible',
+      [colTitleB]: c.durationBMin !== null ? c.durationBMin : 'Non disponible'
     }));
 
     const worksheet = window.XLSX.utils.json_to_sheet(rows);
-    worksheet['!cols'] = [{ wch: 36 }, { wch: 18 }];
+    worksheet['!cols'] = [
+      { wch: 32 },
+      { wch: 16 },
+      { wch: Math.min(60, Math.max(24, colTitleA.length + 2)) },
+      { wch: Math.min(60, Math.max(24, colTitleB.length + 2)) }
+    ];
 
     const workbook = window.XLSX.utils.book_new();
     window.XLSX.utils.book_append_sheet(workbook, worksheet, 'Communes');
